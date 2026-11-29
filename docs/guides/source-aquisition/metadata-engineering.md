@@ -449,17 +449,13 @@ class Dataset(BaseModel):
 A valid payload:
 
 ```python
-Dataset.model_validate(
-    {"dataset_name": "orders"}
-)
+Dataset.model_validate({"dataset_name": "orders"})
 ```
 
 An invalid payload:
 
 ```python
-Dataset.model_validate(
-    {"dataset_name": 123}
-)
+Dataset.model_validate({"dataset_name": 123})
 ```
 
 The second example fails under Pydantic string validation behaviour.
@@ -648,22 +644,12 @@ The source registry must not contain duplicate dataset names.
 ```python
 @model_validator(mode="after")
 def validate_unique_datasets(self) -> Self:
-    counts = Counter(
-        dataset.dataset_name
-        for dataset in self.datasets
-    )
+    counts = Counter(dataset.dataset_name for dataset in self.datasets)
 
-    duplicates = sorted(
-        name
-        for name, count in counts.items()
-        if count > 1
-    )
+    duplicates = sorted(name for name, count in counts.items() if count > 1)
 
     if duplicates:
-        raise ValueError(
-            "duplicate dataset_name values: "
-            + ", ".join(duplicates)
-        )
+        raise ValueError("duplicate dataset_name values: " + ", ".join(duplicates))
 
     return self
 ```
