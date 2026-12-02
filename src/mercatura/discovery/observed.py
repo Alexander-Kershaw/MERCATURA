@@ -1,6 +1,8 @@
 import json
+from _hashlib import HASH
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
+from hashlib import sha256
 from pathlib import Path
 from typing import cast
 
@@ -105,6 +107,9 @@ def inspect_jsonl(definition: DatasetDefinition, path: Path) -> ObservedSchema:
 
     row_count = 0
 
+    digest: HASH = sha256()
+    file_size_bytes = 0
+
     field_counts: defaultdict[str, Counter[JsonKind]] = defaultdict(Counter)
 
     with path.open(mode="rb") as source_file:
@@ -112,6 +117,9 @@ def inspect_jsonl(definition: DatasetDefinition, path: Path) -> ObservedSchema:
             iterable=source_file,
             start=1,
         ):
+            digest.update(line)
+            file_size_bytes += len(line)
+
             record: dict[str, object] = _parse_record(
                 line,
                 path=path,
@@ -156,6 +164,8 @@ def inspect_jsonl(definition: DatasetDefinition, path: Path) -> ObservedSchema:
         dataset_name=definition.dataset_name,
         source_system=definition.source_system,
         file_name=path.name,
+        file_sha256=digest.hexdigest(),
+        file_size_bytes=file_size_bytes,
         row_count=row_count,
         fields=tuple(observed_fields),
     )

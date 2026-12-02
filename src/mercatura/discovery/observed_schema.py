@@ -57,6 +57,19 @@ observation. For instance, an observerd field may contain:
 
 Which is richer evidence that just reporting the name of a field and its type.
 
+-------------------------------------------------------------------------------------------------
+
+EXTENSION NOTES:
+
+To avoid having to rescan entire sources every time source discovery / source
+onboarding is used, identities to source discover metadata is being used to avoid complete
+rescans by use of unique content identities of inspected files.
+
+Inside ObserverdSchema, the following attributes have been added:
+
+- file_sha256: A cryptographic content hash of the file, providing identity
+- file_size_bytes: The size of a file (also for testing content matches)
+
 =================================================================================================
 """
 
@@ -111,6 +124,14 @@ class ObservedSchema(BaseModel):
     dataset_name: str
     source_system: str
     file_name: str
+    file_sha256: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{64}$",
+    )
+    file_size_bytes: int | None = Field(
+        default=None,
+        ge=0,
+    )
     row_count: int = Field(ge=0)
     fields: tuple[ObservedField, ...]
 
