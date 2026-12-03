@@ -63,3 +63,4 @@ include = ["src", "tests"]
 [project.scripts]
 platform_smoke = "mercatura.platform.smoke:main"
 catalog_smoke = "mercatura.platform.catalog_smoke:main"
+mercatura-discovery = "mercatura.discovery.cli:main"
