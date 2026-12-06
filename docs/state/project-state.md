@@ -571,4 +571,28 @@ At this point, the project currently passes the complete automated test suite in
 - Pyright 
 - Complete estate reconciliation
 
+---
+
+## Automated Source Discovery
+
+#### Testing Status
+
+Implementation and full estate integration acceptance passed on the 6th December 2026
+
+#### Capabilities
+
+The discovery package supports validated source registration, declared and observed schema discovery, structural reconciliation, manifest coverage/count checks, source fingerprints, deterministic catalogue identity, local publication and a reusable CLI (build, inspect, verify, report).
+
+Canonical simulation: `sim_v1_92d882c0b48f27782fa1`
+Canonical catalogue: `5c9d4692e7bd6fc1fca35f16ffdfde0ce56ceb1133f36fccfa4d89063a123963`
+
+Baseline: 30 operational datasets, 14 source systems, 2,967,839 records, 369 declared and observed dataset-field definitions, 27 compatible datasets, 3 inconclusive datasets, zero incompatible datasets. All seven CLI provenance verification checks passed. Full estate integration acceptance passed.
+
+#### Considerations and Next Phases
+
+Structural compatibility is not logical or business contract compliance. Source files are assumed stable during inspection, catalogue publication is local and sequential, and source code identity is not fully fingerprinted.
+
+The next phase introduces catalogue driven DuckDB profiling, explicit physical readers, statistical evidence, logical parsing diagnostics, candidate keys and relationships, before reviewing ODCS contracts.
+
+---
 
