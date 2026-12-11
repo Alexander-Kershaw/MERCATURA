@@ -153,63 +153,239 @@ WITH integer_values AS MATERIALIZED (
         'UBIGINT'
     )
 ),
-numeric_values AS MATERIALIZED (
+
+valid_integers AS MATERIALIZED (
     SELECT
         CASE
             WHEN integer_value BETWEEN
-                -9007199254740991 AND 9007199254740991
-            THEN integer_value::DOUBLE
+                -9007199254740991
+                AND 9007199254740991
+            THEN integer_value
             ELSE NULL
-        END AS x
+        END AS integer_value
+
     FROM integer_values
 ),
+
+origin AS (
+    SELECT
+        (
+            MIN(integer_value)
+            + MAX(integer_value)
+        ) // 2 AS c
+
+    FROM valid_integers
+),
+
+numeric_values AS MATERIALIZED (
+    SELECT
+        integer_value,
+        integer_value::DOUBLE AS x,
+        (integer_value - c)::DOUBLE AS y
+
+    FROM valid_integers
+    CROSS JOIN origin
+),
+
 statistics AS (
     SELECT
         COUNT(x) AS n,
         MIN(x) AS minimum,
         MAX(x) AS maximum,
-        AVG(x) AS mean_value,
-        VAR_POP(x) AS variance_value,
-        STDDEV_POP(x) AS stddev_value,
-        QUANTILE_CONT(x, 0.25) AS q1,
-        QUANTILE_CONT(x, 0.50) AS median_value,
-        QUANTILE_CONT(x, 0.75) AS q3,
-        QUANTILE_CONT(x, 0.95) AS p95
+        FAVG(y) AS mean_offset
+
     FROM numeric_values
 ),
+
+dispersion AS (
+    SELECT
+        FAVG(
+            POWER(y - s.mean_offset, 2)
+        ) AS variance_value
+
+    FROM numeric_values
+    CROSS JOIN statistics AS s
+),
+
+scale AS (
+    SELECT
+        variance_value,
+        SQRT(variance_value) AS stddev_value
+
+    FROM dispersion
+),
+
+ranked_values AS MATERIALIZED (
+    SELECT
+        integer_value,
+
+        ROW_NUMBER() OVER (
+            ORDER BY integer_value
+        ) - 1 AS rank_index
+
+    FROM valid_integers
+
+    WHERE integer_value IS NOT NULL
+),
+
+quantile_positions AS (
+    SELECT
+        p,
+        (n - 1)::HUGEINT * p AS rank_numerator
+
+    FROM statistics
+
+    CROSS JOIN (
+        VALUES (25), (50), (75), (95)
+    ) AS probabilities(p)
+
+    WHERE n > 0
+),
+
+quantile_ranks AS (
+    SELECT
+        p,
+
+        rank_numerator // 100 AS lower_rank,
+
+        (rank_numerator + 99) // 100
+            AS upper_rank,
+
+        rank_numerator % 100
+            AS remainder
+
+    FROM quantile_positions
+),
+
+quantile_endpoints AS (
+    SELECT
+        q.p,
+        q.remainder,
+
+        MAX(r.integer_value) FILTER (
+            WHERE r.rank_index = q.lower_rank
+        ) AS lower_value,
+
+        MAX(r.integer_value) FILTER (
+            WHERE r.rank_index = q.upper_rank
+        ) AS upper_value
+
+    FROM quantile_ranks AS q
+
+    INNER JOIN ranked_values AS r
+        ON r.rank_index = q.lower_rank
+        OR r.rank_index = q.upper_rank
+
+    GROUP BY
+        q.p,
+        q.remainder
+),
+
+scaled_quantiles AS (
+    SELECT
+        p,
+
+        (100 - remainder)
+            * lower_value::HUGEINT
+        + remainder
+            * upper_value::HUGEINT
+
+            AS quantile_100
+
+    FROM quantile_endpoints
+),
+
+quantiles AS (
+    SELECT
+        MAX(quantile_100) FILTER (
+            WHERE p = 25
+        ) AS q1_100,
+
+        MAX(quantile_100) FILTER (
+            WHERE p = 50
+        ) AS median_100,
+
+        MAX(quantile_100) FILTER (
+            WHERE p = 75
+        ) AS q3_100,
+
+        MAX(quantile_100) FILTER (
+            WHERE p = 95
+        ) AS p95_100
+
+    FROM scaled_quantiles
+),
+
 higher_moments AS (
     SELECT
-        AVG(
+        FAVG(
             POWER(
-                (x - s.mean_value)
-                / NULLIF(s.stddev_value, 0),
+                (y - s.mean_offset)
+                / NULLIF(v.stddev_value, 0),
                 3
             )
         ) AS skewness,
 
-        AVG(
+        FAVG(
             POWER(
-                (x - s.mean_value)
-                / NULLIF(s.stddev_value, 0),
+                (y - s.mean_offset)
+                / NULLIF(v.stddev_value, 0),
                 4
             )
         ) - 3 AS excess_kurtosis,
 
         COUNT(*) FILTER (
-            WHERE x < s.q1 - 1.5 * (s.q3 - s.q1)
+            WHERE integer_value::HUGEINT * 200
+                < 2 * q.q1_100
+                - 3 * (q.q3_100 - q.q1_100)
         ) AS lower_outliers,
 
         COUNT(*) FILTER (
-            WHERE x > s.q3 + 1.5 * (s.q3 - s.q1)
+            WHERE integer_value::HUGEINT * 200
+                > 2 * q.q3_100
+                + 3 * (q.q3_100 - q.q1_100)
         ) AS upper_outliers
 
     FROM numeric_values
+
     CROSS JOIN statistics AS s
+    CROSS JOIN scale AS v
+    CROSS JOIN quantiles AS q
 )
+
 SELECT
-    s.*,
-    m.*
+    s.n,
+    s.minimum,
+    s.maximum,
+
+    o.c::DOUBLE + s.mean_offset
+        AS mean_value,
+
+    v.variance_value,
+    v.stddev_value,
+
+    CAST(q.q1_100 AS DECIMAL(20, 0)) * 0.01
+        AS q1,
+
+    CAST(q.median_100 AS DECIMAL(20, 0)) * 0.01
+        AS median_value,
+
+    CAST(q.q3_100 AS DECIMAL(20, 0)) * 0.01
+        AS q3,
+
+    CAST(q.p95_100 AS DECIMAL(20, 0)) * 0.01
+        AS p95,
+
+    m.skewness,
+    m.excess_kurtosis,
+    m.lower_outliers,
+    m.upper_outliers
+
 FROM statistics AS s
+
+CROSS JOIN origin AS o
+CROSS JOIN scale AS v
+CROSS JOIN quantiles AS q
 CROSS JOIN higher_moments AS m
 """
 
@@ -337,10 +513,10 @@ def measure_numeric_distribution(
         mean=float(result[3]),
         variance_pop=float(result[4]),
         stddev_pop=float(result[5]),
-        q1=float(result[6]),
-        median=float(result[7]),
-        q3=float(result[8]),
-        p95=float(result[9]),
+        q1=result[6],
+        median=result[7],
+        q3=result[8],
+        p95=result[9],
         skewness_pop=(float(result[10]) if result[10] is not None else None),
         excess_kurtosis_pop=(float(result[11]) if result[11] is not None else None),
         lower_outlier_count=int(result[12]),

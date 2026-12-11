@@ -1,3 +1,4 @@
+from decimal import Decimal, localcontext
 from math import log2
 from typing import Literal, Self
 
@@ -82,7 +83,7 @@ class DescriptivePolicy(BaseModel):
         frozen=True,
         extra="forbid",
     )
-    policy_version: Literal["mercatura-descriptive-v1"] = "mercatura-descriptive-v1"
+    policy_version: Literal["mercatura-descriptive-v2"] = "mercatura-descriptive-v2"
     equality_policy: Literal["duckdb-json-type-and-text-v1"] = "duckdb-json-type-and-text-v1"
     presence_policy: ProfilingPolicy = Field(
         default_factory=ProfilingPolicy,
@@ -144,6 +145,25 @@ class ScalarFrequencyProfile(BaseModel):
 
         if s + 2 * (d - s) > n:
             raise ValueError("singleton counts cannot explain population")
+
+        repeated_distinct_count: int = d - s
+        repeated_population: int = n - s
+
+        if repeated_distinct_count == 0:
+            if n != s or f != 1:
+                raise ValueError("all singleton distribution cannot explain population")
+
+        else:
+            if f < 2:
+                raise ValueError("repeated values require a maximum frequency of at least 2")
+
+            minimum_repeat_population: int = f + 2 * (repeated_distinct_count - 1)
+            maximum_repeat_population: int = f * repeated_distinct_count
+
+            if not minimum_repeat_population <= repeated_population <= maximum_repeat_population:
+                raise ValueError(
+                    "repeated population is inconsistent with maximum frequency counts"
+                )
 
         if self.entropy_bits is None or self.concentration is None:
             raise ValueError("non-empty distribution requires statistics")
@@ -208,10 +228,10 @@ class NumericSummary(BaseModel):
     mean: float
     variance_pop: float = Field(ge=0)
     stddev_pop: float = Field(ge=0)
-    q1: float
-    median: float
-    q3: float
-    p95: float
+    q1: Decimal = Field(max_digits=18, decimal_places=2)
+    median: Decimal = Field(max_digits=18, decimal_places=2)
+    q3: Decimal = Field(max_digits=18, decimal_places=2)
+    p95: Decimal = Field(max_digits=18, decimal_places=2)
     skewness_pop: float | None
     excess_kurtosis_pop: float | None
     lower_outlier_count: int = Field(ge=0)
@@ -232,16 +252,25 @@ class NumericSummary(BaseModel):
         return self
 
     @property
-    def interquartile_range(self) -> float:
-        return self.q3 - self.q1
+    def interquartile_range(self) -> Decimal:
+        with localcontext() as ctx:
+            ctx.prec = 40
+
+            return self.q3 - self.q1
 
     @property
-    def lower_fence(self) -> float:
-        return self.q1 - 1.5 * self.interquartile_range
+    def lower_fence(self) -> Decimal:
+        with localcontext() as ctx:
+            ctx.prec = 40
+
+            return self.q1 - Decimal(value="1.5") * self.interquartile_range
 
     @property
-    def upper_fence(self) -> float:
-        return self.q3 + 1.5 * self.interquartile_range
+    def upper_fence(self) -> Decimal:
+        with localcontext() as ctx:
+            ctx.prec = 40
+
+            return self.q3 + Decimal(value="1.5") * self.interquartile_range
 
     @property
     def outlier_count(self) -> int:
@@ -313,7 +342,7 @@ class DescriptiveProfile(BaseModel):
         extra="forbid",
     )
 
-    schema_version: Literal[1] = 1
+    schema_version: Literal[2] = 2
     policy: DescriptivePolicy
     presence: DatasetProfile
     fields: tuple[DescriptiveFieldProfile, ...]

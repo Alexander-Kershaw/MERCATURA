@@ -308,15 +308,15 @@ def test_numeric_population_statistics(tmp_path: Path) -> None:
     assert summary.mean == pytest.approx(2.5)
     assert summary.variance_pop == pytest.approx(1.25)
     assert summary.stddev_pop == pytest.approx(sqrt(1.25))
-    assert summary.q1 == pytest.approx(1.75)
-    assert summary.median == pytest.approx(2.5)
-    assert summary.q3 == pytest.approx(3.25)
-    assert summary.p95 == pytest.approx(3.85)
+    assert summary.q1 == Decimal(value="1.75")
+    assert summary.median == Decimal(value="2.5")
+    assert summary.q3 == Decimal(value="3.25")
+    assert summary.p95 == Decimal(value="3.85")
     assert summary.skewness_pop == pytest.approx(0.0, abs=1e-12)
     assert summary.excess_kurtosis_pop == pytest.approx(-1.36)
-    assert summary.interquartile_range == pytest.approx(1.5)
-    assert summary.lower_fence == pytest.approx(-0.5)
-    assert summary.upper_fence == pytest.approx(5.5)
+    assert summary.interquartile_range == Decimal(value="1.5")
+    assert summary.lower_fence == Decimal(value="-0.5")
+    assert summary.upper_fence == Decimal(value="5.5")
     assert summary.outlier_count == 0
     assert profile.outlier_rate == 0.0
 
@@ -422,6 +422,33 @@ def _frequency_data() -> dict[str, object]:
         ({"entropy_bits": None}, "non-empty distribution requires statistics"),
         ({"entropy_bits": 2.0}, "entropy exceeds theoretical maximum"),
         ({"concentration": 0.1}, "concentration below theoretical minimum"),
+        (
+            {
+                "non_null_count": 4,
+                "distinct_count": 2,
+                "singleton_count": 2,
+                "max_frequency": 2,
+            },
+            "all singleton distribution cannot explain population",
+        ),
+        (
+            {
+                "non_null_count": 8,
+                "distinct_count": 4,
+                "singleton_count": 2,
+                "max_frequency": 2,
+            },
+            "repeated population is inconsistent with maximum frequency counts",
+        ),
+        (
+            {
+                "non_null_count": 7,
+                "distinct_count": 4,
+                "singleton_count": 1,
+                "max_frequency": 4,
+            },
+            "repeated population is inconsistent with maximum frequency counts",
+        ),
     ],
 )
 def test_scalar_model_rejects_inconsistent_evidence(
@@ -731,3 +758,204 @@ def test_profile_rejects_numeric_population_mismatch(measured_profile: Descripti
     field["numeric"]["count"] = 5
     with pytest.raises(ValidationError, match="numerical population mismatch: quantity"):
         DescriptiveProfile.model_validate(document)
+
+
+@pytest.mark.parametrize(
+    "offset",
+    [
+        0,
+        10**9,
+        10**15,
+        2**53 - 2,
+        -(2**53 - 1),
+    ],
+)
+def test_numeric_moments_are_translation_invariant(
+    tmp_path: Path,
+    offset: int,
+) -> None:
+    values = [offset, offset + 1]
+
+    profile = _numeric(
+        tmp_path,
+        [{"value": value} for value in values],
+        len(values),
+    )
+
+    summary = profile.summary
+
+    assert summary is not None
+
+    assert summary.variance_pop == pytest.approx(0.25)
+    assert summary.stddev_pop == pytest.approx(0.5)
+    assert summary.skewness_pop == pytest.approx(0.0)
+    assert summary.excess_kurtosis_pop == pytest.approx(-2.0)
+
+
+@pytest.mark.parametrize(
+    "reverse",
+    [False, True],
+)
+def test_boundary_moments_are_permutation_invariant(
+    tmp_path: Path,
+    reverse: bool,
+) -> None:
+    values = [
+        2**53 - 2,
+        2**53 - 1,
+    ]
+
+    if reverse:
+        values.reverse()
+
+    profile = _numeric(
+        tmp_path,
+        [{"value": value} for value in values],
+        len(values),
+    )
+
+    summary = profile.summary
+
+    assert summary is not None
+
+    assert summary.variance_pop == pytest.approx(0.25)
+    assert summary.stddev_pop == pytest.approx(0.5)
+    assert summary.skewness_pop == pytest.approx(0.0)
+    assert summary.excess_kurtosis_pop == pytest.approx(-2.0)
+
+
+def test_numeric_moments_across_safe_integer_domain(
+    tmp_path: Path,
+) -> None:
+    boundary = 2**53 - 1
+
+    values = [
+        -boundary,
+        boundary,
+    ]
+
+    profile = _numeric(
+        tmp_path,
+        [{"value": value} for value in values],
+        len(values),
+    )
+
+    summary = profile.summary
+
+    assert summary is not None
+
+    assert summary.mean == pytest.approx(0.0)
+    assert summary.variance_pop == pytest.approx(boundary**2)
+    assert summary.stddev_pop == pytest.approx(boundary)
+    assert summary.skewness_pop == pytest.approx(0.0)
+    assert summary.excess_kurtosis_pop == pytest.approx(-2.0)
+
+
+@pytest.mark.parametrize(
+    "offset",
+    [
+        0,
+        10**9,
+        10**15,
+        2**53 - 2,
+        -(2**53 - 1),
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_exact_quantiles_at_integer_offsets(
+    tmp_path: Path,
+    offset: int,
+    reverse: bool,
+) -> None:
+    values = [offset, offset + 1]
+
+    if reverse:
+        values.reverse()
+
+    profile = _numeric(
+        tmp_path,
+        [{"value": value} for value in values],
+        len(values),
+    )
+
+    summary = profile.summary
+
+    assert summary is not None
+
+    origin = Decimal(offset)
+
+    assert summary.q1 == origin + Decimal("0.25")
+    assert summary.median == origin + Decimal("0.50")
+    assert summary.q3 == origin + Decimal("0.75")
+    assert summary.p95 == origin + Decimal("0.95")
+    assert summary.interquartile_range == Decimal("0.50")
+    assert summary.lower_fence == origin - Decimal("0.50")
+    assert summary.upper_fence == origin + Decimal("1.50")
+    assert summary.lower_outlier_count == 0
+    assert summary.upper_outlier_count == 0
+
+
+@pytest.mark.parametrize(
+    "offset",
+    [
+        0,
+        10**15,
+        2**53 - 11,
+        -(2**53 - 1),
+    ],
+)
+def test_exact_outlier_classification_is_translation_invariant(
+    tmp_path: Path,
+    offset: int,
+) -> None:
+    values = [offset + value for value in (0, 1, 1, 2, 10)]
+
+    profile = _numeric(
+        tmp_path,
+        [{"value": value} for value in values],
+        len(values),
+    )
+
+    summary = profile.summary
+
+    assert summary is not None
+    origin = Decimal(offset)
+    assert summary.q1 == origin + Decimal(1)
+    assert summary.median == origin + Decimal(1)
+    assert summary.q3 == origin + Decimal(2)
+    assert summary.interquartile_range == Decimal(1)
+    assert summary.lower_fence == origin - Decimal("0.5")
+    assert summary.upper_fence == origin + Decimal("3.5")
+    assert summary.lower_outlier_count == 0
+    assert summary.upper_outlier_count == 1
+    assert profile.outlier_rate == pytest.approx(0.2)
+
+
+def test_exact_quantiles_across_safe_integer_domain(
+    tmp_path: Path,
+) -> None:
+    boundary = 2**53 - 1
+
+    profile = _numeric(
+        tmp_path,
+        [
+            {"value": -boundary},
+            {"value": boundary},
+        ],
+        2,
+    )
+
+    summary = profile.summary
+
+    assert summary is not None
+
+    b = Decimal(boundary)
+
+    assert summary.q1 == -b / 2
+    assert summary.median == Decimal(0)
+    assert summary.q3 == b / 2
+    assert summary.p95 == b * Decimal("0.9")
+    assert summary.interquartile_range == b
+    assert summary.lower_fence == -2 * b
+    assert summary.upper_fence == 2 * b
+    assert summary.outlier_count == 0
