@@ -479,6 +479,9 @@ def _summary_data() -> dict[str, object]:
 @pytest.mark.parametrize(
     ("updates", "message"),
     [
+        ({"median": 5.0}, "invalid quantile ordering"),
+        ({"stddev_pop": 0.0}, "standardized moments undefined for zero variance"),
+        ({"skewness_pop": None}, "non-constant population requires standardized moments"),
         ({"mean": 100.0}, "mean outside population bounds"),
         ({"mean": -100.0}, "mean outside population bounds"),
         ({"variance_pop": 100.0}, "variance and standard deviation are inconsistent"),
