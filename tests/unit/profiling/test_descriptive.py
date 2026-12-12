@@ -479,9 +479,26 @@ def _summary_data() -> dict[str, object]:
 @pytest.mark.parametrize(
     ("updates", "message"),
     [
-        ({"median": 5}, "invalid quantile ordering"),
-        ({"stddev_pop": 0}, "standardized moments undefined for zero variance"),
-        ({"skewness_pop": None}, "non-constant population requires standardized moments"),
+        ({"mean": 100.0}, "mean outside population bounds"),
+        ({"mean": -100.0}, "mean outside population bounds"),
+        ({"variance_pop": 100.0}, "variance and standard deviation are inconsistent"),
+        (
+            {
+                "variance_pop": 0.0,
+                "stddev_pop": 0.0,
+                "skewness_pop": None,
+                "excess_kurtosis_pop": None,
+            },
+            "population range and variance are inconsistent",
+        ),
+        ({"excess_kurtosis_pop": -2.1}, "population moments violate Pearson's inequality"),
+        (
+            {
+                "skewness_pop": 2.0,
+                "excess_kurtosis_pop": 1.0,
+            },
+            "population moments violate Pearson's inequality",
+        ),
     ],
 )
 def test_numeric_summary_rejects_inconsistent_evidence(
@@ -489,6 +506,79 @@ def test_numeric_summary_rejects_inconsistent_evidence(
 ) -> None:
     with pytest.raises(ValidationError, match=message):
         NumericSummary.model_validate(_summary_data() | updates)
+
+
+def _constant_summary_data() -> dict[str, object]:
+    return {
+        "minimum": 7.0,
+        "maximum": 7.0,
+        "mean": 7.0,
+        "variance_pop": 0.0,
+        "stddev_pop": 0.0,
+        "q1": Decimal("7"),
+        "median": Decimal("7"),
+        "q3": Decimal("7"),
+        "p95": Decimal("7"),
+        "skewness_pop": None,
+        "excess_kurtosis_pop": None,
+        "lower_outlier_count": 0,
+        "upper_outlier_count": 0,
+    }
+
+
+def test_constant_summary_rejects_positive_variance() -> None:
+    data = _constant_summary_data() | {
+        "variance_pop": 1.0,
+        "stddev_pop": 1.0,
+        "skewness_pop": 0.0,
+        "excess_kurtosis_pop": -2.0,
+    }
+
+    with pytest.raises(
+        ValidationError,
+        match="population range and variance are inconsistent",
+    ):
+        NumericSummary.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["lower_outlier_count", "upper_outlier_count"],
+)
+def test_constant_summary_rejects_outliers(
+    field: str,
+) -> None:
+    data = _constant_summary_data() | {field: 1}
+
+    with pytest.raises(
+        ValidationError,
+        match="constant population cannot contain outliers",
+    ):
+        NumericSummary.model_validate(data)
+
+
+def test_singleton_profile_rejects_nonconstant_summary() -> None:
+    summary = NumericSummary.model_validate(_summary_data())
+
+    with pytest.raises(
+        ValidationError,
+        match="singleton population has inconsistent bounds",
+    ):
+        NumericProfile(
+            count=1,
+            summary=summary,
+        )
+
+
+def test_pearson_inequality_allows_rounding_error() -> None:
+    data = _summary_data() | {
+        "skewness_pop": 0.0,
+        "excess_kurtosis_pop": -2.0 - 1e-14,
+    }
+
+    summary = NumericSummary.model_validate(data)
+
+    assert summary.excess_kurtosis_pop is not None
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
