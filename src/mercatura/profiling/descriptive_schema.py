@@ -1,5 +1,5 @@
 from decimal import Decimal, localcontext
-from math import log2
+from math import isclose, log2, sqrt
 from typing import Literal, Self
 
 from pydantic import (
@@ -242,12 +242,43 @@ class NumericSummary(BaseModel):
         if not (self.minimum <= self.q1 <= self.median <= self.q3 <= self.p95 <= self.maximum):
             raise ValueError("invalid quantile ordering")
 
+        if not self.minimum <= self.mean <= self.maximum:
+            raise ValueError("mean outside population bounds")
+
         if self.stddev_pop == 0:
             if self.skewness_pop is not None or self.excess_kurtosis_pop is not None:
                 raise ValueError("standardized moments undefined for zero variance")
 
         elif self.skewness_pop is None or self.excess_kurtosis_pop is None:
             raise ValueError("non-constant population requires standardized moments")
+
+        if not isclose(
+            self.stddev_pop,
+            sqrt(self.variance_pop),
+            rel_tol=1e-12,
+            abs_tol=0.0,
+        ):
+            raise ValueError("variance and standard deviation are inconsistent")
+
+        is_constant = self.minimum == self.maximum
+        has_zero_variance = self.variance_pop == 0
+
+        if is_constant != has_zero_variance:
+            raise ValueError("population range and variance are inconsistent")
+
+        if is_constant and self.outlier_count != 0:
+            raise ValueError("constant population cannot contain outliers")
+
+        if self.skewness_pop is not None and self.excess_kurtosis_pop is not None:
+            minimum_kurtosis = self.skewness_pop * self.skewness_pop - 2.0
+
+            if self.excess_kurtosis_pop < minimum_kurtosis and not isclose(
+                self.excess_kurtosis_pop,
+                minimum_kurtosis,
+                rel_tol=1e-12,
+                abs_tol=1e-12,
+            ):
+                raise ValueError("population moments violate Pearson's inequality")
 
         return self
 
@@ -299,6 +330,9 @@ class NumericProfile(BaseModel):
 
         if self.summary.outlier_count > self.count:
             raise ValueError("outlier count exceeds population")
+
+        if self.count == 1 and self.summary.minimum != self.summary.maximum:
+            raise ValueError("singleton population has inconsistent bounds")
 
         return self
 
