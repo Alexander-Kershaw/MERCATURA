@@ -1,0 +1,76 @@
+name: Python CI
+
+on:
+  pull_request:
+    branches:
+      - main
+
+  push:
+    branches:
+      - main
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: python-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Python quality gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      UV_NO_PROGRESS: "1"
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.3.0
+        with:
+          version: "latest-known"
+          enable-cache: false
+
+      - name: Install Python
+        run: uv python install 3.12
+
+      - name: Verify toolchain
+        run: |
+          uv --version
+          uv python find 3.12
+
+      - name: Verify dependency lockfile
+        run: uv lock --check
+
+      - name: Synchronise project environment
+        run: uv sync --locked --python 3.12
+
+      - name: Verify Python environment
+        run: uv run --no-sync python --version
+
+      - name: Run Ruff linting
+        run: uv run --no-sync ruff check .
+
+      - name: Check Ruff formatting
+        run: uv run --no-sync ruff format --check .
+
+      - name: Run Pyright
+        run: uv run --no-sync pyright
+
+      - name: Run automated tests
+        run: uv run --no-sync pytest
+
+      - name: Build Python package
+        run: uv build
+
+      - name: Verify dependency files remain unchanged
+        run: git diff --exit-code HEAD -- pyproject.toml uv.lock
