@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+    echo "ERROR: Gitleaks is required."
+    echo "Install it before committing."
+    exit 1
+fi
+
+echo "=======| MERCATURA SECRET SCANNING |======="
+
+gitleaks git . \
+    --pre-commit \
+    --staged \
+    --redact=100 \
+    --exit-code=42
+
+echo "SECRET SCANNING PASSED"
