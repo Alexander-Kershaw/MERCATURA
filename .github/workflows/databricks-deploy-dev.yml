@@ -52,20 +52,20 @@ jobs:
         run: uv python install 3.12
 
       - name: Sync project
-        run: uv sync --frozen
+        run: uv sync --locked --python 3.12
 
       - name: Run unit tests
-        run: uv run pytest
+        run: uv run --no-sync pytest
 
       - name: Run Ruff linting
-        run: uv run ruff check .
+        run: uv run --no-sync ruff check .
 
       - name: Check Ruff formatting
-        run: uv run ruff format --check .
+        run: uv run --no-sync ruff format --check .
 
       - name: Run Pyright
-        run: uv run pyright
-
+        run: uv run --no-sync pyright
+        
       - name: Authenticate to Microsoft Entra ID
         uses: azure/login@v3
         with:
