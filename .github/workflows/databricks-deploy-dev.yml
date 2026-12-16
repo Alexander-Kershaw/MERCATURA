@@ -1,6 +1,18 @@
 name: Databricks Development Deployment
 
 on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "databricks.yml"
+      - "resources/**"
+      - "src/**"
+      - "tests/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/databricks-deploy-dev.yml"
+
   push:
     branches:
       - main
@@ -19,17 +31,134 @@ permissions:
   contents: read
 
 concurrency:
-  group: mercatura-databricks-dev
+  group: mercatura-databricks-dev-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  build:
+    name: Verify and build deployment artifact
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    
+    permissions:
+      contents: read
+
+    env:
+      UV_NO_PROGRESS: "1"
+      PYTHONUNBUFFERED: "1"
+
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      wheel_sha256: ${{ steps.package.outputs.wheel_sha256 }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: "0.11.32"
+          enable-cache: false
+
+      - name: Install Python
+        run: uv python install 3.12
+
+      - name: Verify dependency lockfile
+        run: uv lock --check
+
+      - name: Audit Python dependencies
+        run: uv audit --locked
+
+      - name: Synchronise project environment
+        run: uv sync --locked --python 3.12
+
+      - name: Run Ruff linting
+        run: uv run --no-sync ruff check .
+
+      - name: Check Ruff formatting
+        run: uv run --no-sync ruff format --check .
+
+      - name: Run Pyright
+        run: uv run --no-sync pyright
+
+      - name: Run automated tests
+        run: uv run --no-sync pytest
+
+      - name: Build versioned wheel
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          BUILD_DIR="$(mktemp -d)"
+
+          trap 'rm -rf -- "$BUILD_DIR"' EXIT
+
+          git archive HEAD | tar -xf - -C "$BUILD_DIR"
+
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+
+          CONSTRAINTS="$RUNNER_TEMP/build-constraints.txt"
+
+          printf '%s\n' \
+            "uv_build==0.11.32" \
+            > "$CONSTRAINTS"
+
+          (
+            cd "$BUILD_DIR"
+
+            BASE_VERSION="$(uv version --short)"
+
+            BUILD_VERSION="${BASE_VERSION}+ci.${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}"
+
+            uv version "$BUILD_VERSION" --frozen
+
+            uv build \
+              --wheel \
+              --python 3.12 \
+              --build-constraint "$CONSTRAINTS" \
+              --out-dir "$GITHUB_WORKSPACE/dist"
+          )
+
+          shopt -s nullglob
+          WHEELS=(dist/*.whl)
+
+          if [[ "${#WHEELS[@]}" -ne 1 ]]; then
+            echo "ERROR: Expected exactly one deployment wheel."
+            exit 1
+          fi
+
+          DIGEST="$(sha256sum "${WHEELS[0]}" | cut -d ' ' -f 1)"
+
+          echo "wheel_sha256=$DIGEST" >> "$GITHUB_OUTPUT"
+
+          echo "Source commit: $GITHUB_SHA"
+          echo "Wheel: ${WHEELS[0]}"
+          echo "SHA-256: $DIGEST"
+
+      - name: Verify dependency files remain unchanged
+        run: git diff --exit-code HEAD -- pyproject.toml uv.lock
+
+      - name: Publish deployment artifact
+        id: upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mercatura-wheel-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist/*.whl
+          retention-days: 30
+          if-no-files-found: error
+
+
   deploy:
     name: Deploy Mercatura development bundle
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-
     environment: databricks-dev
-
     permissions:
       contents: read
       id-token: write
@@ -42,30 +171,49 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
-          version: "0.11.32"
+          persist-credentials: false
 
-      - name: Install Python
-        run: uv python install 3.12
+      - name: Download verified build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: dist
+          merge-multiple: true
+          digest-mismatch: error
 
-      - name: Sync project
-        run: uv sync --locked --python 3.12
+      - name: Verify deployment wheel integrity
+        shell: bash
+        env:
+          EXPECTED_SHA256: ${{ needs.build.outputs.wheel_sha256 }}
+        run: |
+          set -euo pipefail
 
-      - name: Run unit tests
-        run: uv run --no-sync pytest
+          shopt -s nullglob
+          WHEELS=(dist/*.whl)
 
-      - name: Run Ruff linting
-        run: uv run --no-sync ruff check .
+          if [[ "${#WHEELS[@]}" -ne 1 ]]; then
+            echo "ERROR: Expected exactly one deployment wheel."
+            exit 1
+          fi
 
-      - name: Check Ruff formatting
-        run: uv run --no-sync ruff format --check .
+          if [[ ! "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "ERROR: Invalid expected SHA-256 digest."
+            exit 1
+          fi
 
-      - name: Run Pyright
-        run: uv run --no-sync pyright
-        
+          printf '%s  %s\n' \
+            "$EXPECTED_SHA256" \
+            "${WHEELS[0]}" \
+            | sha256sum --check --strict
+
+          echo "Deployment wheel integrity verified."
+
+      - name: Install pinned Databricks CLI
+        uses: databricks/setup-cli@2bf4520fd10723ed5a22eca62a8c8a63714a7ba9 # v1.21.0
+        with:
+          version: "1.21.0"
+
       - name: Authenticate to Microsoft Entra ID
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
@@ -73,11 +221,10 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           allow-no-subscriptions: true
 
-      - name: Install Databricks CLI
-        uses: databricks/setup-cli@2bf4520fd10723ed5a22eca62a8c8a63714a7ba9 # v1.21.0
-
       - name: Verify Databricks deployment identity
-        run: databricks current-user me
+        run: |
+          databricks current-user me > /dev/null
+          echo "Databricks deployment identity authenticated."
 
       - name: Validate bundle
         run: databricks bundle validate -t ci
@@ -87,54 +234,49 @@ jobs:
 
       - name: Deploy bundle
         run: databricks bundle deploy -t ci
-      
-      - name: Inspect deployed bundle
+
+      - name: Verify wheel remains unchanged
+        shell: bash
+        env:
+          EXPECTED_SHA256: ${{ needs.build.outputs.wheel_sha256 }}
         run: |
-          echo "=== Bundle summary ==="
-          databricks bundle summary -t ci
+          set -euo pipefail
 
-          echo "=== Local bundle state ==="
-          find .databricks/bundle/ci -maxdepth 2 -type f -print || true
+          shopt -s nullglob
+          WHEELS=(dist/*.whl)
 
-          echo "=== Catalog smoke in direct-engine state ==="
-          grep -n "catalog_smoke" \
-            .databricks/bundle/ci/resources.json || true
-
-          echo "=== Jobs visible to CI identity ==="
-          databricks jobs list
-
-      - name: Verify deployed bundle resources
-        run: |
-          SUMMARY="$(databricks bundle summary -t ci --output json)"
-
-          echo "${SUMMARY}" | jq '.resources.jobs'
-
-          JOB_ID="$(
-            echo "${SUMMARY}" |
-            jq -r '.resources.jobs.catalog_smoke.id'
-          )"
-
-          databricks jobs get "${JOB_ID}" >/dev/null
-
-          echo "catalog_smoke deployment verified: ${JOB_ID}"
-
-      - name: Run governed platform smoke test
-        run: |
-          JOB_ID="$(
-            databricks bundle summary \
-              -t ci \
-              --output json |
-            jq -r '.resources.jobs.catalog_smoke.id'
-          )"
-
-          if [[ -z "${JOB_ID}" || "${JOB_ID}" == "null" ]]; then
-            echo "catalog_smoke job ID was not found in bundle deployment state"
+          if [[ "${#WHEELS[@]}" -ne 1 ]]; then
+            echo "ERROR: Expected exactly one deployment wheel."
             exit 1
           fi
 
-          echo "Running deployed catalog_smoke job: ${JOB_ID}"
+          printf '%s  %s\n' \
+            "$EXPECTED_SHA256" \
+            "${WHEELS[0]}" \
+            | sha256sum --check --strict
 
+      - name: Verify deployed bundle resources
+        id: resources
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          JOB_ID="$(
+            databricks bundle summary -t ci --output json |
+            jq -er '.resources.jobs.catalog_smoke.id |
+              select(. != null and . != "")'
+          )"
+
+          databricks jobs get "$JOB_ID" > /dev/null
+
+          echo "catalog_smoke deployment verified: $JOB_ID"
+          echo "job_id=$JOB_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Run governed platform smoke test
+        shell: bash
+        env:
+          JOB_ID: ${{ steps.resources.outputs.job_id }}
+        run: |
           databricks jobs run-now \
-            "${JOB_ID}" \
+            "$JOB_ID" \
             --timeout 30m
-

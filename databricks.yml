@@ -9,16 +9,19 @@ variables:
   ci_service_principal_name:
     description: Service principal application ID used by CI deployments.
 
-artifacts:
-  default:
-    type: whl
-    build: uv build --wheel
-    path: .
-
-targets:
+targets: 
   dev:
     default: true
     mode: development
+
+    variables:
+      ci_service_principal_name: "unused-in-dev"
+
+    artifacts:
+      default:
+        type: whl
+        build: uv build --wheel
+        path: .
 
     presets:
       artifacts_dynamic_version: true
@@ -27,11 +30,19 @@ targets:
       host: https://adb-7405612176581578.18.azuredatabricks.net
 
   ci:
+    artifacts:
+      default:
+        type: whl
+        path: .
+        dynamic_version: false
+        files:
+          - source: dist/*.whl
+
     run_as:
       service_principal_name: ${var.ci_service_principal_name}
 
     presets:
-      artifacts_dynamic_version: true
+      artifacts_dynamic_version: false
       jobs_max_concurrent_runs: 1
       tags:
         deployment: github-actions
