@@ -16,6 +16,8 @@ dist/
 
 # Test / quality artefacts
 .pytest_cache/
+.hypothesis/
+mutants/
 .coverage
 .coverage.*
 htmlcov/

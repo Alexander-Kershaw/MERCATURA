@@ -29,6 +29,12 @@ def build_catalog_smoke_test_report() -> dict[str, object]:
         """
     ).first()
 
+    if spark_context is None:
+        raise RuntimeError("catalog smoke did not return a Spark context")
+
+    if spark_context.catalog != CATALOG or spark_context.schema != SCHEMA:
+        raise RuntimeError("catalog smoke resolved an unexpected catalog or schema")
+
     spark.sql(f"DESCRIBE VOLUME {CATALOG}.{SCHEMA}.{VOLUME}").collect()
 
     entries: list[Path] = list(VOLUME_PATH.iterdir())

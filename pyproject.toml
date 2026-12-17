@@ -22,11 +22,15 @@ module-name = "mercatura"
 
 [dependency-groups]
 dev = [
+    "hypothesis>=6.177.1",
     "pyright>=1.1.414",
     "pytest>=9.1.1",
     "pytest-cov>=7.1.0",
     "ruff>=0.16.10",
     "sqlfluff>=4.4.0",
+]
+mutation = [
+    "mutmut==3.10.0",
 ]
 
 [tool.pytest.ini_options]
@@ -64,3 +68,19 @@ include = ["src", "tests"]
 platform_smoke = "mercatura.platform.smoke:main"
 catalog_smoke = "mercatura.platform.catalog_smoke:main"
 mercatura-discovery = "mercatura.discovery.cli:main"
+
+# Initial mutation campaign: metadata identity and schema compatibility.
+[tool.mutmut]
+source_paths = ["src/"]
+only_mutate = [
+    "src/mercatura/discovery/fingerprint.py",
+    "src/mercatura/discovery/comparison.py",
+]
+pytest_add_cli_args_test_selection = [
+    "tests/unit/discovery/test_catalogue.py",
+    "tests/unit/discovery/test_comparison.py",
+    "tests/unit/discovery/test_discovery_properties.py",
+    "tests/unit/discovery/test_discovery_mutation_contracts.py",
+]
+# Fresh worker processes avoid inheriting native-library state on macOS.
+process_isolation = "spawn"

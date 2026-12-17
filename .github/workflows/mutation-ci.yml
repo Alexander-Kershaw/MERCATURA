@@ -1,0 +1,75 @@
+name: Mutation CI
+
+on:
+  schedule:
+    - cron: "37 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutation-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mutation:
+    name: Scheduled mutation quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    env:
+      UV_NO_PROGRESS: "1"
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: "0.11.32"
+          enable-cache: false
+
+      - name: Install Python
+        run: uv python install 3.12
+
+      - name: Verify dependency lockfile
+        run: uv lock --check
+
+      - name: Synchronise mutation environment
+        run: uv sync --locked --python 3.12 --group mutation
+
+      - name: Run automated discovery mutation campaign
+        id: mutation_run
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/mutation
+          uv run --no-sync mutmut run --max-children 2 2>&1 \
+            | tee artifacts/mutation/mutmut-run.txt
+
+      - name: Export mutation evidence
+        if: ${{ !cancelled() && (steps.mutation_run.outcome == 'success' || steps.mutation_run.outcome == 'failure') }}
+        shell: bash
+        run: |
+          uv run --no-sync mutmut results > artifacts/mutation/mutmut-results.txt
+          uv run --no-sync mutmut export-cicd-stats
+          cp mutants/mutmut-cicd-stats.json artifacts/mutation/mutmut-cicd-stats.json
+
+      - name: Enforce mutation quality floor
+        run: |
+          uv run --no-sync python scripts/check_quality_evidence.py \
+            mutation artifacts/mutation/mutmut-cicd-stats.json
+
+      - name: Publish mutation evidence
+        if: ${{ !cancelled() && (steps.mutation_run.outcome == 'success' || steps.mutation_run.outcome == 'failure') }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mercatura-automated-mutation-evidence
+          path: artifacts/mutation/
+          retention-days: 30
+          if-no-files-found: error
