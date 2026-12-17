@@ -12,6 +12,8 @@ from mercatura.discovery.catalogue import (
     verify_catalogue_inputs,
 )
 from mercatura.discovery.catalogue_schema import (
+    CatalogueDataset,
+    CataloguePayload,
     DiscoveryCatalogue,
 )
 from mercatura.discovery.catalogue_store import (
@@ -395,3 +397,248 @@ def test_render_catalogue_report(
     assert catalogue.catalogue_id in report
     assert "oms.orders" in report
     assert "COMPATIBLE" in report
+
+
+@pytest.mark.parametrize(
+    ("fault", "expected_error"),
+    [
+        ("failed_reconciliation", "producer reconciliation did not pass"),
+        ("source_missing", "operational manifest coverage mismatch"),
+        ("internal_missing", "internal manifest coverage mismatch"),
+        ("incorrect_file", "unexpected manifest file name"),
+        ("internal_export", "internal dataset has an exported file"),
+        ("wrong_simulation", "estate directory does not match simulation identity"),
+        ("duplicate_manifest_entry", "duplicate manifest dataset identities"),
+    ],
+)
+def test_invalid_producer_manifest_is_rejected(
+    catalogue_inputs: tuple[Path, Path, Path],
+    fault: str,
+    expected_error: str,
+) -> None:
+    path = catalogue_inputs[2] / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+
+    if fault == "failed_reconciliation":
+        manifest["reconciliation_passed"] = False
+    elif fault == "source_missing":
+        manifest["source_datasets"] = []
+    elif fault == "internal_missing":
+        manifest["internal_datasets"] = []
+    elif fault == "incorrect_file":
+        manifest["source_datasets"][0]["file_name"] = "wrong.jsonl"
+    elif fault == "internal_export":
+        manifest["internal_datasets"][0]["file_name"] = "demand_profiles.jsonl"
+    elif fault == "duplicate_manifest_entry":
+        manifest["source_datasets"].append(manifest["source_datasets"][0])
+    else:
+        manifest["simulation_id"] = "sim_other"
+
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=expected_error):
+        _build(catalogue_inputs)
+
+
+def test_missing_data_directory_is_rejected(
+    catalogue_inputs: tuple[Path, Path, Path],
+) -> None:
+    data_directory = catalogue_inputs[2] / "data"
+    (data_directory / "orders.jsonl").unlink()
+    data_directory.rmdir()
+
+    with pytest.raises(FileNotFoundError, match="source data directory not found"):
+        _build(catalogue_inputs)
+
+
+@pytest.mark.parametrize(
+    ("fault", "expected_error"),
+    [
+        ("registry", "source registry changed during discovery"),
+        ("manifest", "producer manifest changed during discovery"),
+    ],
+)
+def test_metadata_change_during_discovery_is_rejected(
+    catalogue_inputs: tuple[Path, Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+    expected_error: str,
+) -> None:
+    registry_path, _, estate = catalogue_inputs
+    changed_path = registry_path if fault == "registry" else estate / "manifest.json"
+    original_discover = catalogue_module.discover_declared_schemas
+
+    def discover_then_modify(
+        registry: SourceRegistry,
+        source_root: Path,
+    ) -> tuple[DeclaredSchema, ...]:
+        declared = original_discover(registry, source_root)
+
+        # A whitespace-only change preserves the JSON meaning but alters its identity.
+        changed_path.write_bytes(changed_path.read_bytes() + b"\n")
+
+        return declared
+
+    monkeypatch.setattr(
+        catalogue_module,
+        "discover_declared_schemas",
+        discover_then_modify,
+    )
+
+    with pytest.raises(ValueError, match=expected_error):
+        _build(catalogue_inputs)
+
+
+@pytest.mark.parametrize(
+    ("fault", "expected_error"),
+    [
+        ("registry", "source registry fingerprint mismatch"),
+        ("manifest", "producer manifest fingerprint mismatch"),
+        ("size", "source file size mismatch"),
+        ("estate", "estate directory does not match catalogue simulation"),
+    ],
+)
+def test_catalogue_input_verification_rejects_changed_artifacts(
+    catalogue_inputs: tuple[Path, Path, Path],
+    fault: str,
+    expected_error: str,
+) -> None:
+    catalogue = _build(catalogue_inputs)
+    registry_path, _, estate = catalogue_inputs
+
+    if fault == "estate":
+        renamed_estate = estate.with_name("sim_other")
+        estate.rename(renamed_estate)
+        estate = renamed_estate
+    else:
+        paths = {
+            "registry": registry_path,
+            "manifest": estate / "manifest.json",
+            "size": estate / "data" / "orders.jsonl",
+        }
+        changed = paths[fault]
+        changed.write_bytes(changed.read_bytes() + b"\n")
+
+    with pytest.raises(ValueError, match=expected_error):
+        verify_catalogue_inputs(
+            catalogue,
+            registry_path=registry_path,
+            estate_directory=estate,
+        )
+
+
+@pytest.mark.parametrize(
+    ("fault", "expected_error"),
+    [
+        ("internal", "internal dataset in catalogue"),
+        ("identity", "catalogue dataset identity mismatch"),
+        ("model", "catalogue model identity mismatch"),
+        ("digest", "missing source file fingerprint"),
+        ("size", "missing source file fingerprint"),
+        ("filename", "unexpected source file name"),
+        ("comparison", "inconsistent catalogue comparison"),
+    ],
+)
+def test_catalogue_dataset_rejects_invalid_evidence(
+    catalogue_inputs: tuple[Path, Path, Path],
+    fault: str,
+    expected_error: str,
+) -> None:
+    dataset = _build(catalogue_inputs).payload.datasets[0]
+    data = dataset.model_dump()
+
+    if fault == "internal":
+        data["definition"]["visibility"] = "internal"
+    elif fault == "identity":
+        data["observed"]["source_system"] = "other"
+    elif fault == "model":
+        data["declared"]["model_name"] = "OtherOrder"
+    elif fault == "digest":
+        data["observed"]["file_sha256"] = None
+    elif fault == "size":
+        data["observed"]["file_size_bytes"] = None
+    elif fault == "filename":
+        data["observed"]["file_name"] = "other.jsonl"
+    else:
+        data["comparison"]["row_count"] += 1
+
+    with pytest.raises(ValidationError, match=expected_error):
+        CatalogueDataset.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    ("fault", "expected_error"),
+    [
+        ("qualified", "duplicate catalogue dataset identities"),
+        ("unqualified", "duplicate unqualified catalogue dataset names"),
+        ("ordering", "catalogue datasets must be sorted by identity"),
+    ],
+)
+def test_catalogue_payload_rejects_invalid_dataset_collection(
+    catalogue_inputs: tuple[Path, Path, Path],
+    fault: str,
+    expected_error: str,
+) -> None:
+    payload = _build(catalogue_inputs).payload
+    first = payload.datasets[0]
+
+    second_data = first.model_dump()
+    if fault != "qualified":
+        for component in ("definition", "declared", "observed", "comparison"):
+            second_data[component]["source_system"] = "archive"
+
+            if fault == "ordering":
+                second_data[component]["dataset_name"] = "archived_orders"
+
+        if fault == "ordering":
+            second_data["observed"]["file_name"] = "archived_orders.jsonl"
+
+    second = CatalogueDataset.model_validate(second_data)
+
+    data = payload.model_dump()
+    data["datasets"] = (first.model_dump(), second.model_dump())
+
+    with pytest.raises(ValidationError, match=expected_error):
+        CataloguePayload.model_validate(data)
+
+
+def test_catalogue_publication_rejects_conflicting_content(
+    catalogue_inputs: tuple[Path, Path, Path],
+    tmp_path: Path,
+) -> None:
+    original = _build(catalogue_inputs)
+    output_root = tmp_path / "discovery"
+    destination = publish_catalogue(original, output_root)
+
+    source = catalogue_inputs[2] / "data" / "orders.jsonl"
+    source.write_text(
+        '{"order_id":"A","amount":"29.99"}\n',
+        encoding="utf-8",
+    )
+    different = _build(catalogue_inputs)
+    assert different.catalogue_id != original.catalogue_id
+
+    # A different, valid catalogue occupies the original content-addressed path.
+    conflicting_content = different.model_dump_json().encode("utf-8")
+    destination.write_bytes(conflicting_content)
+
+    with pytest.raises(ValueError, match="catalogue content-address collision"):
+        publish_catalogue(original, output_root)
+
+    assert destination.read_bytes() == conflicting_content
+
+
+def test_report_preserves_structural_findings(
+    catalogue_inputs: tuple[Path, Path, Path],
+) -> None:
+    source = catalogue_inputs[2] / "data" / "orders.jsonl"
+    source.write_text(
+        '{"order_id":"A","amount":19.99}\n',
+        encoding="utf-8",
+    )
+
+    report = render_catalogue_report(_build(catalogue_inputs))
+
+    assert "INCOMPATIBLE_PHYSICAL_TYPE" in report
+    assert "INCOMPATIBLE" in report
+    assert "| oms.orders | amount | INCOMPATIBLE_PHYSICAL_TYPE | ERROR | 1 |" in report

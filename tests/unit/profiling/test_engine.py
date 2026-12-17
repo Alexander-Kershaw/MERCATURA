@@ -407,3 +407,250 @@ def test_profile_serialization_round_trip(
     restored = type(original).model_validate_json(original.model_dump_json())
 
     assert restored == original
+
+
+def test_duplicate_requested_fields_are_rejected(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "records.jsonl"
+
+    _write_jsonl(path, [{"amount": 10}])
+
+    with duckdb.connect(":memory:") as connection:
+        with pytest.raises(
+            ValueError,
+            match="duplicate requested profiling fields",
+        ):
+            measure_presence(
+                connection,
+                path,
+                ("amount", "amount"),
+            )
+
+
+def test_missing_source_file_is_rejected(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "missing.jsonl"
+
+    with duckdb.connect(":memory:") as connection:
+        with pytest.raises(FileNotFoundError):
+            measure_presence(
+                connection,
+                path,
+                ("amount",),
+            )
+
+
+@pytest.mark.parametrize("character", ["*", "?", "[", "]"])
+def test_glob_characters_in_source_path_are_rejected(
+    tmp_path: Path,
+    character: str,
+) -> None:
+    path = tmp_path / f"records{character}.jsonl"
+
+    _write_jsonl(path, [{"amount": 10}])
+
+    with duckdb.connect(":memory:") as connection:
+        with pytest.raises(
+            ValueError,
+            match="glob characters are not supported",
+        ):
+            measure_presence(
+                connection,
+                path,
+                ("amount",),
+            )
+
+
+def test_source_size_mismatch_is_rejected(
+    example_catalogue: tuple[DiscoveryCatalogue, Path],
+) -> None:
+    catalogue, estate = example_catalogue
+    path = estate / "data" / "records.jsonl"
+
+    path.write_bytes(path.read_bytes() + b"\n")
+
+    with pytest.raises(
+        ValueError,
+        match="source file size mismatch",
+    ):
+        profile_dataset(
+            catalogue,
+            estate_directory=estate,
+            qualified_name="example.records",
+        )
+
+
+def test_incorrect_estate_directory_is_rejected(
+    example_catalogue: tuple[DiscoveryCatalogue, Path],
+) -> None:
+    catalogue, estate = example_catalogue
+
+    incorrect_estate = estate.parent / "incorrect_simulation"
+    incorrect_estate.mkdir()
+
+    with pytest.raises(
+        ValueError,
+        match="estate directory does not match catalogue simulation",
+    ):
+        profile_dataset(
+            catalogue,
+            estate_directory=incorrect_estate,
+            qualified_name="example.records",
+        )
+
+
+@pytest.mark.parametrize(
+    ("fault", "expected_error"),
+    [
+        (
+            "row_count",
+            "profiling row count differs from discovery",
+        ),
+        (
+            "field_presence",
+            "profiling presence evidence differs from discovery",
+        ),
+    ],
+)
+def test_inconsistent_discovery_evidence_is_rejected(
+    example_catalogue: tuple[DiscoveryCatalogue, Path],
+    fault: str,
+    expected_error: str,
+) -> None:
+    catalogue, estate = example_catalogue
+
+    dataset = catalogue.payload.get_dataset("example.records")
+    observed_data = dataset.observed.model_dump()
+
+    if fault == "row_count":
+        # Simulate discovery incorrectly recording an extra row
+        # in which every observed field was absent.
+        observed_data["row_count"] += 1
+
+        for field in observed_data["fields"]:
+            field["missing_count"] += 1
+
+    else:
+        # Simulate discovery incorrectly recording the
+        # non-null reference value as absent.
+        for field in observed_data["fields"]:
+            if field["name"] == "reference":
+                field["present_count"] = 1
+                field["missing_count"] = 2
+
+                field["type_counts"] = tuple(
+                    entry for entry in field["type_counts"] if entry["kind"] == "null"
+                )
+
+    observed = type(dataset.observed).model_validate(observed_data)
+
+    inconsistent_dataset = CatalogueDataset(
+        definition=dataset.definition,
+        manifest_row_count=observed.row_count,
+        declared=dataset.declared,
+        observed=observed,
+        comparison=compare_schemas(
+            dataset.declared,
+            observed,
+        ),
+    )
+
+    payload = CataloguePayload(
+        simulation_id=catalogue.payload.simulation_id,
+        generator_version=catalogue.payload.generator_version,
+        registry_sha256=catalogue.payload.registry_sha256,
+        manifest_sha256=catalogue.payload.manifest_sha256,
+        datasets=(inconsistent_dataset,),
+    )
+
+    inconsistent_catalogue = DiscoveryCatalogue(
+        catalogue_id=fingerprint_model(payload),
+        created_at=catalogue.created_at,
+        payload=payload,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=expected_error,
+    ):
+        profile_dataset(
+            inconsistent_catalogue,
+            estate_directory=estate,
+            qualified_name="example.records",
+        )
+
+
+def test_non_empty_null_and_missing_rates() -> None:
+    profile = FieldPresenceProfile(
+        name="reference",
+        row_count=3,
+        present_count=2,
+        missing_count=1,
+        null_count=1,
+    )
+
+    assert profile.null_rate == pytest.approx(1 / 3)
+    assert profile.missing_rate == pytest.approx(1 / 3)
+
+
+@pytest.mark.parametrize(
+    ("fault", "expected_error"),
+    [
+        (
+            "duplicate_fields",
+            "duplicate profiling field names",
+        ),
+        (
+            "row_count",
+            "profile row count mismatch",
+        ),
+    ],
+)
+def test_invalid_dataset_profile_is_rejected(
+    example_catalogue: tuple[DiscoveryCatalogue, Path],
+    fault: str,
+    expected_error: str,
+) -> None:
+    catalogue, estate = example_catalogue
+
+    profile = profile_dataset(
+        catalogue,
+        estate_directory=estate,
+        qualified_name="example.records",
+    )
+
+    payload = profile.model_dump()
+
+    if fault == "duplicate_fields":
+        payload["fields"] = (
+            profile.fields[0],
+            profile.fields[0],
+        )
+    else:
+        payload["row_count"] = profile.row_count + 1
+
+    with pytest.raises(
+        ValidationError,
+        match=expected_error,
+    ):
+        DatasetProfile.model_validate(payload)
+
+
+def test_unknown_profiling_field_is_rejected(
+    example_catalogue: tuple[DiscoveryCatalogue, Path],
+) -> None:
+    catalogue, estate = example_catalogue
+
+    profile = profile_dataset(
+        catalogue,
+        estate_directory=estate,
+        qualified_name="example.records",
+    )
+
+    with pytest.raises(
+        KeyError,
+        match="unknown profiling field",
+    ):
+        profile.get_field("nonexistent_field")
