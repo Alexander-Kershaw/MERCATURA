@@ -25,7 +25,7 @@ jobs:
   quality:
     name: Python quality gates
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
 
     env:
       UV_NO_PROGRESS: "1"
@@ -151,8 +151,45 @@ jobs:
       - name: Run Pyright
         run: uv run --no-sync pyright
 
-      - name: Run automated tests
-        run: uv run --no-sync pytest
+      - name: Run automated tests with coverage
+        id: coverage_tests
+        run: |
+          mkdir -p artifacts/coverage
+          uv run --no-sync pytest \
+            --cov=mercatura \
+            --cov-branch \
+            --cov-report=term-missing \
+            --cov-report=json:artifacts/coverage/coverage.json \
+            --cov-report=html:artifacts/coverage/html \
+            --junitxml=artifacts/coverage/junit.xml
+
+      - name: Enforce statement and branch coverage floors
+        run: |
+          uv run --no-sync python scripts/check_quality_evidence.py \
+            coverage artifacts/coverage/coverage.json
+
+      - name: Publish coverage evidence
+        if: ${{ !cancelled() && (steps.coverage_tests.outcome == 'success' || steps.coverage_tests.outcome == 'failure') }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mercatura-coverage-evidence
+          path: artifacts/coverage/
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Run semantic mutation gate
+        id: semantic_mutation
+        timeout-minutes: 8
+        run: uv run --no-sync python scripts/semantic_mutation.py
+
+      - name: Publish semantic mutation evidence
+        if: ${{ !cancelled() && (steps.semantic_mutation.outcome == 'success' || steps.semantic_mutation.outcome == 'failure') }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mercatura-semantic-mutation-evidence
+          path: artifacts/mutation/h4d2/
+          retention-days: 30
+          if-no-files-found: error
 
       - name: Build Python package
         run: uv build

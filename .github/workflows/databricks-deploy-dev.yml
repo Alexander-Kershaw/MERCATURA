@@ -38,7 +38,7 @@ jobs:
   build:
     name: Verify and build deployment artifact
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     
     permissions:
       contents: read
@@ -84,8 +84,23 @@ jobs:
       - name: Run Pyright
         run: uv run --no-sync pyright
 
-      - name: Run automated tests
-        run: uv run --no-sync pytest
+      - name: Run automated tests with coverage
+        run: |
+          mkdir -p artifacts/coverage
+          uv run --no-sync pytest \
+            --cov=mercatura \
+            --cov-branch \
+            --cov-report=term-missing \
+            --cov-report=json:artifacts/coverage/coverage.json
+
+      - name: Enforce statement and branch coverage floors
+        run: |
+          uv run --no-sync python scripts/check_quality_evidence.py \
+            coverage artifacts/coverage/coverage.json
+
+      - name: Run semantic mutation gate
+        timeout-minutes: 8
+        run: uv run --no-sync python scripts/semantic_mutation.py
 
       - name: Build versioned wheel
         id: package

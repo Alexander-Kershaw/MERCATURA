@@ -1,4 +1,4 @@
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from mercatura.source.systems.availability.config import (
     DEFAULT_AVAILABILITY_CONFIG,
@@ -80,6 +80,9 @@ def validate_availability_snapshots(
         if snapshot.average_daily_units != profile.average_daily_units:
             raise ValueError("availability demand does not match demand profile")
 
+        if not snapshot.average_daily_units.is_finite() or snapshot.average_daily_units <= 0:
+            raise ValueError("average daily demand must be finite and positive")
+
         if snapshot.sellable_on_hand < 0:
             raise ValueError("sellable on hand cannot be negative")
 
@@ -133,6 +136,13 @@ def _validate_state(
             raise ValueError("OUT_OF_STOCK must have zero days_of_cover")
 
         return
+
+    expected_days_of_cover = (
+        Decimal(snapshot.available_to_promise) / snapshot.average_daily_units
+    ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    if snapshot.days_of_cover != expected_days_of_cover:
+        raise ValueError("days_of_cover does not reconcile to ATP divided by average daily demand")
 
     if snapshot.days_of_cover < config.low_stock_days:
         expected_status = "LOW_STOCK"
