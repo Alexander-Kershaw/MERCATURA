@@ -24,7 +24,7 @@ from mercatura.discovery.declared import (
 from mercatura.discovery.model import DatasetDefinition
 from mercatura.discovery.observed import inspect_jsonl
 from mercatura.discovery.observed_schema import ObservedSchema
-from mercatura.discovery.schema import DeclaredSchema
+from mercatura.discovery.schema import DeclaredSchema, TypeDescriptor
 
 
 @dataclass(frozen=True)
@@ -594,3 +594,102 @@ def test_comparison_serialization_round_trip(
 
     assert restored == original
     assert restored.status == "INCOMPATIBLE"
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected_error"),
+    [
+        ("literal", "literal descriptor contains no values"),
+        ("union", "union descriptor contains no arguments"),
+    ],
+)
+def test_empty_type_descriptors_are_rejected(
+    kind: Literal["literal", "union"],
+    expected_error: str,
+) -> None:
+    descriptor = TypeDescriptor(kind=kind)
+
+    with pytest.raises(ValueError, match=expected_error):
+        expected_json_types(descriptor)
+
+
+@pytest.mark.parametrize(
+    ("fault", "expected_error"),
+    [
+        ("duplicate_fields", "duplicate observed field names"),
+        ("duplicate_types", "duplicate observed type counts"),
+        ("no_occurrences", "observed field has no occurrences"),
+        ("type_counts", "type counts do not reconcile"),
+        ("null_counts", "null counts do not reconcile"),
+    ],
+)
+def test_malformed_observed_evidence_is_rejected(
+    tmp_path: Path,
+    fault: str,
+    expected_error: str,
+) -> None:
+    declared, observed = _schemas(tmp_path, [_row()])
+    data = observed.model_dump()
+
+    if fault == "duplicate_fields":
+        data["fields"] = (*data["fields"], data["fields"][0])
+    else:
+        field = next(item for item in data["fields"] if item["name"] == "reference")
+
+        if fault == "duplicate_types":
+            field["type_counts"] = (
+                field["type_counts"][0],
+                field["type_counts"][0],
+            )
+        elif fault == "no_occurrences":
+            field["present_count"] = 0
+            field["missing_count"] = 1
+            field["type_counts"] = ()
+        elif fault == "type_counts":
+            field["type_counts"][0]["count"] = 2
+        else:
+            field["null_count"] = 1
+
+    invalid_observed = ObservedSchema.model_validate(data)
+
+    with pytest.raises(ValueError, match=expected_error):
+        compare_schemas(declared, invalid_observed)
+
+
+@pytest.mark.parametrize(
+    ("fault", "expected_error"),
+    [
+        ("duplicate_fields", "duplicate declared field names"),
+        ("nullability", "inconsistent declared nullability"),
+    ],
+)
+def test_malformed_declared_evidence_is_rejected(
+    tmp_path: Path,
+    fault: str,
+    expected_error: str,
+) -> None:
+    declared, observed = _schemas(tmp_path, [_row()])
+    data = declared.model_dump()
+
+    if fault == "duplicate_fields":
+        data["fields"] = (*data["fields"], data["fields"][0])
+    else:
+        field = next(item for item in data["fields"] if item["name"] == "amount")
+        field["nullable"] = True
+
+    invalid_declared = DeclaredSchema.model_validate(data)
+
+    with pytest.raises(ValueError, match=expected_error):
+        compare_schemas(invalid_declared, observed)
+
+
+def test_estate_rejects_duplicate_observation_identities(
+    tmp_path: Path,
+) -> None:
+    declared, observed = _schemas(tmp_path, [_row()])
+
+    with pytest.raises(ValueError, match="duplicate observed dataset identities"):
+        compare_estate_schemas(
+            (declared,),
+            (observed, observed),
+        )
