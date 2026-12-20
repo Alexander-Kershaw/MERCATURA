@@ -45,6 +45,7 @@ from mercatura.profiling.model import FieldPresenceProfile
 
 counts = st.integers(min_value=0, max_value=1_000_000)
 
+
 @given(non_null=counts, null=counts, missing=counts)
 def test_population_partition(non_null, null, missing):
     profile = FieldPresenceProfile(
@@ -55,9 +56,7 @@ def test_population_partition(non_null, null, missing):
         null_count=null,
     )
     assert profile.non_null_count == non_null
-    assert FieldPresenceProfile.model_validate_json(
-        profile.model_dump_json()
-    ) == profile
+    assert FieldPresenceProfile.model_validate_json(profile.model_dump_json()) == profile
 ```
 
 The generated counts establish the expected non-null population independently of the field presence model. The implemented test also checks rates, including undefined rates for an empty population, and seperate tests generate impossible counts that are to be rejected. The numeric profiler tests compare the DuckDB output against independent calculations, using the appropriate tolerances for floating point values as explored in previous hardening increments.
