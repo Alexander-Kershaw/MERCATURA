@@ -112,7 +112,7 @@ def merge_date_evidence(partitions: Iterable[DateLogicalEvidence]) -> DateLogica
 
 
 @dataclass(slots=True)
-class _TimestampAccumulator:
+class TimestampAccumulator:
     counter: LogicalOutcomeCounter
     offset_aware_count: int = 0
     naive_count: int = 0
@@ -152,7 +152,7 @@ class _TimestampAccumulator:
 
 
 def profile_timestamp_values(values: Iterable[object]) -> TimestampLogicalEvidence:
-    accumulator = _TimestampAccumulator(counter=LogicalOutcomeCounter())
+    accumulator = TimestampAccumulator(counter=LogicalOutcomeCounter())
     for value in values:
         accumulator.observe(value)
 
@@ -162,7 +162,7 @@ def profile_timestamp_values(values: Iterable[object]) -> TimestampLogicalEviden
 def merge_timestamp_evidence(
     partitions: Iterable[TimestampLogicalEvidence],
 ) -> TimestampLogicalEvidence:
-    accumulator = _TimestampAccumulator(counter=LogicalOutcomeCounter())
+    accumulator = TimestampAccumulator(counter=LogicalOutcomeCounter())
     for evidence in partitions:
         accumulator.merge(evidence)
 

@@ -75,7 +75,7 @@ def decimal_dimensions(value: Decimal) -> tuple[int, int]:
 
 
 @dataclass(slots=True)
-class _DecimalAccumulator:
+class DecimalAccumulator:
     valid_count: int = 0
     failures: Counter[DecimalFailure] = field(default_factory=Counter)
     max_integer_digits: int = 0
@@ -127,7 +127,7 @@ class _DecimalAccumulator:
 
 def profile_decimal_values(values: Iterable[object]) -> DecimalLogicalEvidence:
 
-    accumulator = _DecimalAccumulator()
+    accumulator = DecimalAccumulator()
     for value in values:
         accumulator.observe(value)
 
@@ -138,7 +138,7 @@ def merge_decimal_evidence(
     partitions: Iterable[DecimalLogicalEvidence],
 ) -> DecimalLogicalEvidence:
 
-    accumulator = _DecimalAccumulator()
+    accumulator = DecimalAccumulator()
     for evidence in partitions:
         accumulator.merge(evidence)
 

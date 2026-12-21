@@ -68,7 +68,7 @@ def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
-def _parse_record(line: bytes, *, path: Path, line_number: int) -> dict[str, object]:
+def parse_jsonl_record(line: bytes, *, path: Path, line_number: int) -> dict[str, object]:
 
     location = f"{path.name}:{line_number}"
 
@@ -120,7 +120,7 @@ def inspect_jsonl(definition: DatasetDefinition, path: Path) -> ObservedSchema:
             digest.update(line)
             file_size_bytes += len(line)
 
-            record: dict[str, object] = _parse_record(
+            record: dict[str, object] = parse_jsonl_record(
                 line,
                 path=path,
                 line_number=line_number,
