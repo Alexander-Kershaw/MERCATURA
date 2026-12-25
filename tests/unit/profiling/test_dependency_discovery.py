@@ -179,7 +179,15 @@ class TestFunctionalDependencyDiscovery(unittest.TestCase):
         self.assertEqual(len(plan.scope.columns), 6)
         self.assertEqual(len(plan.decisions), 30)
         self.assertEqual(len(plan.candidates), 16)
-        self.assertEqual(len({item.request for item in plan.decisions}), 30)
+        requests = {
+            (
+                item.request.qualified_name,
+                item.request.determinant_columns,
+                item.request.dependent_column,
+            )
+            for item in plan.decisions
+        }
+        self.assertEqual(len(requests), 30)
         self.assertEqual(plan, self._plan())
         self.assertEqual(
             plan, FunctionalDependencyCandidatePlan.model_validate_json(plan.model_dump_json())
