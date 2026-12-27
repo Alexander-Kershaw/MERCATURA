@@ -9,6 +9,9 @@ from pydantic import (
     model_validator,
 )
 
+from mercatura.discovery.catalogue_schema import CatalogueDataset
+from mercatura.discovery.observed_schema import ObservedField
+from mercatura.discovery.schema import DeclaredField
 from mercatura.profiling.model import (
     DatasetProfile,
     FieldPresenceProfile,
@@ -435,3 +438,33 @@ class DescriptiveProfile(BaseModel):
                 return field
 
         raise KeyError(f"unknown descriptive field: {self.qualified_name}.{name}")
+
+
+def validate_numeric_policy(dataset: CatalogueDataset, policy: DescriptivePolicy) -> None:
+
+    declared_fields: dict[str, DeclaredField] = {
+        field.name: field for field in dataset.declared.fields
+    }
+
+    observed_fields: dict[str, ObservedField] = {
+        field.name: field for field in dataset.observed.fields
+    }
+
+    for name in policy.numeric_fields:
+        declared: DeclaredField | None = declared_fields.get(name)
+
+        if declared is None:
+            raise ValueError(f"unknown declared numerical field: {name}")
+
+        if declared.data_type.kind != "integer":
+            raise ValueError(
+                f"numerical profiling currently requires a declared integer field: {name}"
+            )
+
+        observed: ObservedField | None = observed_fields.get(name)
+
+        if observed is not None:
+            incompatible_types = set(observed.non_null_types) - {"integer"}
+
+            if incompatible_types:
+                raise ValueError(f"incompatible observed numerical types: {name}")
