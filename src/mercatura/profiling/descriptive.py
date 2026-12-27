@@ -10,7 +10,6 @@ from mercatura.discovery.catalogue_schema import (
 )
 from mercatura.discovery.fingerprint import sha256_file
 from mercatura.discovery.observed_schema import ObservedField
-from mercatura.discovery.schema import DeclaredField
 from mercatura.profiling.descriptive_schema import (
     DescriptiveFieldProfile,
     DescriptivePolicy,
@@ -18,6 +17,7 @@ from mercatura.profiling.descriptive_schema import (
     NumericProfile,
     NumericSummary,
     ScalarFrequencyProfile,
+    validate_numeric_policy,
 )
 from mercatura.profiling.engine import (
     json_pointer,
@@ -74,7 +74,7 @@ Function definitions:
 - measure_numeric_distribution: Computes the numeric distribution for a given field, returning a
   NumericProfile object.
 
-- _validate_numeric_policy: Validates the numeric profiling policy against the declared and observed
+- validate_numeric_policy: Validates the numeric profiling policy against the declared and observed
   fields in the dataset.
 
 - describe_dataset: The main function that orchestrates the descriptive profiling process, returning
@@ -529,39 +529,6 @@ def measure_numeric_distribution(
     )
 
 
-def _validate_numeric_policy(
-    dataset: CatalogueDataset,
-    policy: DescriptivePolicy,
-) -> None:
-
-    declared_fields: dict[str, DeclaredField] = {
-        field.name: field for field in dataset.declared.fields
-    }
-
-    observed_fields: dict[str, ObservedField] = {
-        field.name: field for field in dataset.observed.fields
-    }
-
-    for name in policy.numeric_fields:
-        declared: DeclaredField | None = declared_fields.get(name)
-
-        if declared is None:
-            raise ValueError(f"unknown declared numerical field: {name}")
-
-        if declared.data_type.kind != "integer":
-            raise ValueError(
-                f"numerical profiling currently requires a declared integer field: {name}"
-            )
-
-        observed: ObservedField | None = observed_fields.get(name)
-
-        if observed is not None:
-            incompatible_types = set(observed.non_null_types) - {"integer"}
-
-            if incompatible_types:
-                raise ValueError(f"incompatible observed numerical types: {name}")
-
-
 def describe_dataset(
     catalogue: DiscoveryCatalogue,
     *,
@@ -575,7 +542,7 @@ def describe_dataset(
 
     dataset: CatalogueDataset = catalogue.payload.get_dataset(qualified_name)
 
-    _validate_numeric_policy(
+    validate_numeric_policy(
         dataset,
         policy,
     )

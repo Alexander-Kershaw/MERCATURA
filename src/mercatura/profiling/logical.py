@@ -14,12 +14,14 @@ from mercatura.profiling.logical_literal import LiteralInterpreter
 from mercatura.profiling.logical_outcomes import LogicalOutcome, LogicalOutcomeCounter
 from mercatura.profiling.logical_schema import (
     DateLogicalEvidence,
+    DecimalLogicalEvidence,
     LiteralLogicalEvidence,
     LogicalEvidence,
     LogicalFieldProfile,
     LogicalPolicy,
     LogicalProfile,
     LogicalSkipReason,
+    TimestampLogicalEvidence,
 )
 from mercatura.profiling.logical_temporal import TimestampAccumulator, interpret_date
 from mercatura.profiling.model import DatasetProfile
@@ -253,3 +255,59 @@ def profile_logical_dataset(
         presence=presence,
         fields=_scan_logical_fields(dataset, source_path, presence),
     )
+
+
+def validate_logical_scope(dataset: CatalogueDataset, report: LogicalProfile) -> None:
+    states: dict[str, _FieldState] = _build_states(dataset=dataset, presence=report.presence)
+    observed: dict[str, ObservedField] = {item.name: item for item in dataset.observed.fields}
+    for field_profile in report.fields:
+        expected: LogicalFieldProfile = states[field_profile.name].finish(name=field_profile.name)
+        if expected.skip_reason != field_profile.skip_reason:
+            raise ValueError(f"logical skip reason differs from catalogue: {field_profile.name}")
+
+        evidence: (
+            DecimalLogicalEvidence
+            | DateLogicalEvidence
+            | TimestampLogicalEvidence
+            | LiteralLogicalEvidence
+            | None
+        ) = field_profile.evidence
+        planned: (
+            DecimalLogicalEvidence
+            | DateLogicalEvidence
+            | TimestampLogicalEvidence
+            | LiteralLogicalEvidence
+            | None
+        ) = expected.evidence
+        if evidence is None:
+            continue
+
+        if planned is None or planned.kind != evidence.kind:
+            raise ValueError(f"logical evidence kind differs from catalogue: {field_profile.name}")
+
+        physical_types: set[str] = {"string"}
+        if isinstance(planned, LiteralLogicalEvidence):
+            if not isinstance(evidence, LiteralLogicalEvidence) or tuple(
+                (type(value), value) for value in planned.allowed_values
+            ) != tuple((type(value), value) for value in evidence.allowed_values):
+                raise ValueError(
+                    f"logical literal vocabulary differs from catalogue: {field_profile.name}"
+                )
+
+            literal_types: dict[type, str] = {str: "string", int: "integer", bool: "boolean"}
+            physical_types = {literal_types[type(value)] for value in planned.allowed_values}
+
+        observation: ObservedField | None = observed.get(field_profile.name)
+        mismatches: int = (
+            sum(
+                item.count
+                for item in observation.type_counts
+                if item.kind != "null" and item.kind not in physical_types
+            )
+            if observation is not None
+            else 0
+        )
+        if evidence.counts.physical_mismatch_count != mismatches:
+            raise ValueError(
+                f"logical physical mismatches differ from catalogue: {field_profile.name}"
+            )
